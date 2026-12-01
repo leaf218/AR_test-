@@ -1,0 +1,679 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#1b1230">
+<title>Nose Catch</title>
+<style>
+  :root {
+    --ink: #1b1230;
+    --paper: #fff7e8;
+    --gold: #ffc54d;
+    --danger: #ff5a6e;
+    --pad: 14px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    overflow: hidden; background: var(--ink); color: var(--paper);
+    font-family: ui-rounded, "SF Pro Rounded", Nunito, system-ui, sans-serif;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: none; overscroll-behavior: none;
+  }
+  #stage { position: fixed; top: 0; left: 0; width: 100%; height: 100vh; height: 100dvh; }
+  canvas { display: block; width: 100%; height: 100%; }
+  /* Kept rendered (not display:none) so mobile browsers keep delivering frames. */
+  video { position: absolute; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
+  [hidden] { display: none !important; }
+
+  .hud {
+    position: absolute; left: 0; right: 0; top: 0;
+    display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+    padding: calc(env(safe-area-inset-top) + var(--pad))
+             calc(env(safe-area-inset-right) + var(--pad)) 0
+             calc(env(safe-area-inset-left) + var(--pad));
+    pointer-events: none;
+  }
+  .pill {
+    background: rgba(27, 18, 48, .72); border-radius: 16px;
+    padding: 8px 14px; min-width: 84px; text-align: center;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  }
+  .pill small { display: block; font-size: 11px; opacity: .7; }
+  .pill strong { font-size: clamp(20px, 5.5vmin, 32px); font-variant-numeric: tabular-nums; }
+  #lives { color: var(--danger); letter-spacing: 2px; }
+
+  #mute {
+    position: absolute;
+    right: calc(env(safe-area-inset-right) + var(--pad));
+    bottom: calc(env(safe-area-inset-bottom) + var(--pad));
+    width: 44px; height: 44px; border: 0; border-radius: 50%;
+    background: rgba(27, 18, 48, .72); color: var(--paper);
+    font-size: 20px; cursor: pointer;
+  }
+  #notice {
+    position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%);
+    width: min(320px, 86%); text-align: center; font-size: 18px; font-weight: 700;
+    background: rgba(27, 18, 48, .85); border-radius: 18px; padding: 16px 20px;
+    pointer-events: none;
+  }
+
+  .screen {
+    position: absolute; inset: 0; display: flex; overflow-y: auto;
+    padding: calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 16px);
+    background: rgba(27, 18, 48, .62);
+  }
+  .card {
+    margin: auto; width: min(400px, 100%); text-align: center;
+    background: var(--paper); color: var(--ink);
+    border-radius: 28px; padding: 28px 24px;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, .4);
+  }
+  .card h1 { font-size: clamp(30px, 9vmin, 44px); line-height: 1.05; margin-bottom: 12px; }
+  .card p { font-size: 16px; line-height: 1.45; margin-bottom: 14px; }
+  .big { font-size: 56px; font-weight: 800; line-height: 1; margin: 6px 0 10px; }
+  .btn {
+    width: 100%; border: 0; border-radius: 999px; padding: 16px;
+    font: inherit; font-size: 20px; font-weight: 800; cursor: pointer;
+    background: var(--gold); color: var(--ink); box-shadow: 0 5px 0 #c98a14;
+    touch-action: manipulation;
+  }
+  .btn:active { transform: translateY(3px); box-shadow: 0 2px 0 #c98a14; }
+  .btn:disabled { opacity: .6; cursor: wait; }
+  button:focus-visible { outline: 3px solid #6c4cff; outline-offset: 3px; }
+  .card .note { font-size: 13px; opacity: .7; margin: 16px 0 0; }
+  #error { color: #b3132d; font-weight: 700; margin: 16px 0 0; }
+
+  /* Short landscape phones */
+  @media (max-height: 480px) {
+    .card { padding: 16px 22px; }
+    .card h1 { font-size: 26px; margin-bottom: 6px; }
+    .card p { font-size: 14px; margin-bottom: 8px; }
+    .big { font-size: 38px; }
+    .btn { padding: 11px; }
+    .card .note { margin-top: 10px; }
+  }
+</style>
+</head>
+<body>
+<main id="stage">
+  <canvas id="canvas" aria-label="Game view"></canvas>
+  <video id="video" autoplay muted playsinline></video>
+
+  <div class="hud" id="hud" hidden>
+    <div class="pill"><small>Score</small><strong id="score">0</strong></div>
+    <div class="pill"><small>Time</small><strong id="time">60</strong></div>
+    <div class="pill"><small>Lives</small><strong id="lives">♥♥♥</strong></div>
+  </div>
+
+  <div id="notice" role="status" hidden></div>
+  <button id="mute" type="button" aria-label="Mute sound" hidden>🔊</button>
+
+  <section class="screen" id="startScreen">
+    <div class="card">
+      <h1>Nose Catch</h1>
+      <p>Move your head left and right to steer the basket.<br>
+         Catch cookies for <b>+10</b>. Dodge spiky bombs, which cost <b>1 life</b>.</p>
+      <p>You have 3 lives and 60 seconds.</p>
+      <button class="btn" id="startBtn" type="button">Start game</button>
+      <p id="error" role="alert" hidden></p>
+      <p class="note">Your camera video is processed on this device and is not uploaded or recorded by this game.</p>
+    </div>
+  </section>
+
+  <section class="screen" id="overScreen" hidden>
+    <div class="card">
+      <h1 id="overTitle">Game over</h1>
+      <p>Final score</p>
+      <div class="big" id="finalScore">0</div>
+      <p id="bestLine"></p>
+      <button class="btn" id="replayBtn" type="button">Replay</button>
+    </div>
+  </section>
+</main>
+
+<script>
+'use strict';
+
+/* ---------- Configuration ---------- */
+const MP_VERSION = '1.2.3';
+const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
+const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+
+const CFG = {
+  duration: 60,          // seconds
+  lives: 3,
+  // Sizes are fractions of the play-field width ("unit").
+  basketW: 0.28,
+  basketH: 0.15,
+  cookieR: 0.065,
+  bombR: 0.058,
+  // Seconds to fall one screen height: start -> end of round.
+  fallStart: 2.9,
+  fallEnd: 1.7,
+  spawnStart: 0.95,      // seconds between spawns
+  spawnEnd: 0.55,
+  bombChance: 0.3,
+  follow: 14,            // lerp stiffness; higher = snappier
+  // Head travel from centre needed to reach an edge, as a fraction of
+  // the camera frame's SHORT side. Lower = more sensitive.
+  headRange: 0.25,
+  faceLostAfter: 0.6     // seconds before the game pauses
+};
+
+/* ---------- DOM ---------- */
+const $ = id => document.getElementById(id);
+const canvas = $('canvas');
+const ctx = canvas.getContext('2d');
+const video = $('video');
+const ui = {
+  hud: $('hud'), score: $('score'), time: $('time'), lives: $('lives'),
+  notice: $('notice'), mute: $('mute'),
+  start: $('startScreen'), startBtn: $('startBtn'), error: $('error'),
+  over: $('overScreen'), overTitle: $('overTitle'), final: $('finalScore'),
+  best: $('bestLine'), replay: $('replayBtn')
+};
+
+/* ---------- State ---------- */
+const state = {
+  mode: 'menu',          // 'menu' | 'playing' | 'over'
+  score: 0, lives: CFG.lives, timeLeft: CFG.duration,
+  items: [], pops: [],
+  spawnIn: 0, lastSpawnX: 0.5,
+  basketX: 0.5, targetX: 0.5,   // 0..1 across the play field
+  nose: null,                    // normalised landmark from the camera frame
+  sinceFace: Infinity,
+  shake: 0, best: 0
+};
+try { state.best = Number(localStorage.getItem('noseCatchBest')) || 0; } catch (_) {}
+
+let landmarker = null;
+let landmarkerPromise = null;
+let stream = null;
+let lastVideoTime = -1;
+let lastFrame = 0;
+let loopStarted = false;
+
+/* ---------- Layout ----------
+   Items and basket are stored as fractions, so rotating or resizing mid-game
+   keeps everything in place.
+   "unit" is the play-field width: the full canvas width on portrait phones,
+   and a centred 9:16 column on wide screens. */
+const view = { w: 0, h: 0, unit: 0, left: 0, basketY: 0 };
+
+function resize() {
+  const rect = canvas.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(1, Math.round(rect.width * dpr));
+  const h = Math.max(1, Math.round(rect.height * dpr));
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  view.w = w;
+  view.h = h;
+  view.unit = Math.min(w, h * 9 / 16);
+  view.left = (w - view.unit) / 2;
+  view.basketY = h - Math.max(view.unit * 0.24, h * 0.11);
+}
+new ResizeObserver(resize).observe(canvas);
+window.addEventListener('resize', resize);
+resize();
+
+/* ---------- Audio (synthesised, no files) ---------- */
+const audio = {
+  ctx: null,
+  muted: false,
+  unlock() {                       // must be called from a user gesture
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!this.ctx) this.ctx = new AC();
+    if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {});
+    this.tone(440, 440, 0.01, 'sine', 0.001);
+  },
+  tone(from, to, dur, type = 'sine', vol = 0.15, delay = 0) {
+    if (!this.ctx || this.muted) return;
+    const t = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(from, t);
+    osc.frequency.exponentialRampToValueAtTime(to, t + dur);
+    gain.gain.setValueAtTime(vol, t);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + dur);
+  },
+  catch() { this.tone(660, 990, 0.1, 'triangle', 0.18); this.tone(990, 1320, 0.12, 'triangle', 0.14, 0.07); },
+  hit()   { this.tone(220, 55, 0.35, 'sawtooth', 0.2); },
+  end()   { [523, 392, 262].forEach((f, i) => this.tone(f, f, 0.2, 'triangle', 0.16, i * 0.16)); }
+};
+
+/* ---------- Camera + face tracking ---------- */
+function loadLandmarker() {
+  if (landmarkerPromise) return landmarkerPromise;
+  landmarkerPromise = (async () => {
+    const { FaceLandmarker, FilesetResolver } = await import(`${MP_BASE}/vision_bundle.mjs`);
+    const fileset = await FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
+    const create = delegate => FaceLandmarker.createFromOptions(fileset, {
+      baseOptions: { modelAssetPath: MODEL_URL, delegate },
+      runningMode: 'VIDEO',
+      numFaces: 1
+    });
+    try { return await create('GPU'); }
+    catch (err) {
+      console.warn('GPU delegate unavailable, using CPU.', err);
+      return await create('CPU');
+    }
+  })();
+  landmarkerPromise.catch(() => { landmarkerPromise = null; });   // allow retry
+  return landmarkerPromise;
+}
+
+async function openCamera() {
+  if (stream && stream.getVideoTracks()[0].readyState === 'live') return;
+  const problem = cameraProblem();
+  if (problem) throw new Error(problem);
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }
+    });
+  } catch (err) {
+    if (err.name === 'NotAllowedError' || err.name === 'SecurityError') {
+      err.fromCamera = true;
+      throw err;
+    }
+    // Some phones reject detailed constraints: retry with the simplest request.
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true })
+      .catch(e => { e.fromCamera = true; throw e; });
+  }
+  stream.getVideoTracks()[0].addEventListener('ended', () => {
+    state.mode = 'menu';
+    showStart('The camera stopped. Tap Start game to reconnect.');
+  });
+  video.srcObject = stream;
+  lastVideoTime = -1;
+  await video.play();
+}
+
+// Reasons the browser won't offer a camera at all, known before asking.
+function cameraProblem() {
+  if (!window.isSecureContext || location.protocol === 'content:') {
+    return 'The camera is blocked because this page was not opened from a secure web address. ' +
+           'Upload the file to an HTTPS host and open that https:// link on your phone.';
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    return 'This browser cannot use the camera here. Open the link in Chrome or Safari, ' +
+           'not inside another app such as WhatsApp or Instagram.';
+  }
+  return '';
+}
+
+function describeError(err) {
+  const known = cameraProblem();
+  if (known) return known;
+  const code = ` (${err.name}: ${err.message})`;
+  if (err.name === 'NotAllowedError' || err.name === 'SecurityError') {
+    return 'Camera permission was denied. Allow the camera for this site in your browser settings, ' +
+           'check the phone also allows the browser to use the camera, then reload. ' +
+           'If you opened this inside another app, open it in Chrome or Safari.' + code;
+  }
+  if (err.name === 'NotFoundError') return 'No camera was found on this device.' + code;
+  if (err.name === 'NotReadableError') return 'The camera is busy. Close other apps that use it, then try again.' + code;
+  if (err.fromCamera) return 'The camera could not start.' + code;
+  return 'The camera is fine, but face tracking could not load. Check your internet connection and try again.' + code;
+}
+
+function trackFace(now) {
+  if (!landmarker || video.readyState < 2 || video.currentTime === lastVideoTime) return;
+  lastVideoTime = video.currentTime;
+  const result = landmarker.detectForVideo(video, now);
+  const face = result.faceLandmarks && result.faceLandmarks[0];
+  state.nose = face ? face[1] : null;          // landmark 1 = nose tip
+  if (!state.nose) return;
+
+  state.sinceFace = 0;
+  // Mirrored offset from frame centre, in units of the frame's short side,
+  // so the same head movement works for landscape and portrait cameras.
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const offset = (0.5 - state.nose.x) * vw / Math.min(vw, vh);
+  const half = CFG.basketW / 2;                // keep the whole basket on screen
+  state.targetX = clamp(0.5 + offset / CFG.headRange * 0.5, half, 1 - half);
+}
+
+/* ---------- Game flow ---------- */
+function showStart(message) {
+  ui.start.hidden = false;
+  ui.over.hidden = true;
+  ui.hud.hidden = true;
+  ui.notice.hidden = true;
+  ui.error.hidden = !message;
+  ui.error.textContent = message || '';
+  ui.startBtn.disabled = false;
+  ui.startBtn.textContent = 'Start game';
+}
+
+async function onStart() {
+  audio.unlock();                      // before any await: needs the tap
+  ui.startBtn.disabled = true;
+  ui.startBtn.textContent = 'Loading…';
+  ui.error.hidden = true;
+  try {
+    await openCamera();                // asks permission straight after the tap
+    landmarker = await loadLandmarker();
+    startRound();
+  } catch (err) {
+    console.error(err);
+    showStart(describeError(err));
+  }
+}
+
+function startRound() {
+  Object.assign(state, {
+    mode: 'playing', score: 0, lives: CFG.lives, timeLeft: CFG.duration,
+    items: [], pops: [], spawnIn: 0.8, shake: 0
+  });
+  ui.start.hidden = true;
+  ui.over.hidden = true;
+  ui.hud.hidden = false;
+  ui.mute.hidden = false;
+  updateHud();
+  if (!loopStarted) {
+    loopStarted = true;
+    lastFrame = performance.now();
+    requestAnimationFrame(frame);
+  }
+}
+
+function endGame() {
+  state.mode = 'over';
+  state.items = [];
+  const isBest = state.score > state.best;
+  if (isBest) {
+    state.best = state.score;
+    try { localStorage.setItem('noseCatchBest', String(state.best)); } catch (_) {}
+  }
+  ui.overTitle.textContent = state.lives <= 0 ? 'Game over' : 'Time’s up!';
+  ui.final.textContent = state.score;
+  ui.best.textContent = isBest ? 'New best score!' : `Best: ${state.best}`;
+  ui.notice.hidden = true;
+  ui.over.hidden = false;
+  audio.end();
+}
+
+function updateHud() {
+  ui.score.textContent = state.score;
+  ui.time.textContent = Math.ceil(state.timeLeft);
+  ui.lives.textContent = '♥'.repeat(state.lives) + '♡'.repeat(CFG.lives - state.lives);
+  ui.lives.setAttribute('aria-label', `${state.lives} lives`);
+}
+
+function spawn() {
+  const type = Math.random() < CFG.bombChance ? 'bomb' : 'cookie';
+  const r = type === 'bomb' ? CFG.bombR : CFG.cookieR;
+  // Re-roll so consecutive items don't stack in one column.
+  let x;
+  do { x = r + Math.random() * (1 - 2 * r); }
+  while (Math.abs(x - state.lastSpawnX) < 0.18);
+  state.lastSpawnX = x;
+  state.items.push({
+    type, r, x,                              // x, r: fractions of unit
+    y: -r * view.unit / view.h,              // y: fraction of height
+    angle: Math.random() * Math.PI * 2,
+    spin: (Math.random() - 0.5) * 3
+  });
+}
+
+function update(dt) {
+  state.sinceFace += dt;
+
+  // Frame-rate independent smoothing.
+  state.basketX += (state.targetX - state.basketX) * (1 - Math.exp(-CFG.follow * dt));
+  state.shake = Math.max(0, state.shake - dt);
+  state.pops = state.pops.filter(p => (p.age += dt) < 0.7);
+
+  if (state.mode !== 'playing') return;
+
+  const lost = state.sinceFace > CFG.faceLostAfter;
+  ui.notice.hidden = !lost;
+  if (lost) {
+    ui.notice.textContent = 'Paused. Bring your face into view.';
+    return;
+  }
+
+  state.timeLeft = Math.max(0, state.timeLeft - dt);
+  const progress = 1 - state.timeLeft / CFG.duration;
+  const speed = 1 / lerp(CFG.fallStart, CFG.fallEnd, progress);   // heights per second
+
+  state.spawnIn -= dt;
+  if (state.spawnIn <= 0) {
+    spawn();
+    state.spawnIn += lerp(CFG.spawnStart, CFG.spawnEnd, progress);
+  }
+
+  const { unit, h, basketY } = view;
+  const basketH = CFG.basketH * unit;
+
+  state.items = state.items.filter(item => {
+    const prevY = item.y * h;
+    item.y += speed * dt;
+    item.angle += item.spin * dt;
+    const y = item.y * h;
+    const r = item.r * unit;
+
+    // Swept test (prevY -> y) so fast items can't tunnel through the basket.
+    const vertical = y + r * 0.6 >= basketY && prevY - r * 0.6 <= basketY + basketH * 0.5;
+    // Cookies are forgiving to catch; bombs need a more solid hit.
+    const reach = CFG.basketW / 2 + item.r * (item.type === 'cookie' ? 0.6 : 0.2);
+    if (vertical && Math.abs(item.x - state.basketX) <= reach) {
+      collect(item);
+      return false;
+    }
+    return y - r < h;
+  });
+
+  updateHud();
+  if (state.lives <= 0 || state.timeLeft <= 0) endGame();
+}
+
+function collect(item) {
+  const good = item.type === 'cookie';
+  if (good) {
+    state.score += 10;
+    audio.catch();
+  } else {
+    state.lives = Math.max(0, state.lives - 1);
+    state.shake = 0.3;
+    audio.hit();
+    if (navigator.vibrate) navigator.vibrate(120);
+  }
+  state.pops.push({ x: item.x, text: good ? '+10' : '-1 life', good, age: 0 });
+}
+
+/* ---------- Rendering ---------- */
+function drawCamera() {
+  const { w, h } = view;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh) {
+    ctx.fillStyle = '#1b1230';
+    ctx.fillRect(0, 0, w, h);
+    return;
+  }
+  // "cover": scale uniformly to fill, crop the overflow, never stretch.
+  const scale = Math.max(w / vw, h / vh);
+  const dw = vw * scale, dh = vh * scale;
+  const dx = (w - dw) / 2, dy = (h - dh) / 2;
+  ctx.save();
+  ctx.translate(w, 0);
+  ctx.scale(-1, 1);                         // selfie mirror
+  ctx.drawImage(video, dx, dy, dw, dh);
+  ctx.restore();
+}
+
+function drawCookie(r) {
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fillStyle = '#e6a652';
+  ctx.fill();
+  ctx.lineWidth = r * 0.14;
+  ctx.strokeStyle = '#a8662a';
+  ctx.stroke();
+  ctx.fillStyle = '#4a2512';
+  [[-.4, -.3], [.3, -.45], [.45, .2], [-.15, .1], [-.35, .5], [.1, .55]].forEach(([x, y]) => {
+    ctx.beginPath();
+    ctx.arc(x * r, y * r, r * 0.13, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+function drawBomb(r) {
+  ctx.beginPath();
+  for (let i = 0; i < 20; i++) {
+    const a = i / 20 * Math.PI * 2;
+    const d = i % 2 ? r * 0.76 : r * 1.14;
+    ctx.lineTo(Math.cos(a) * d, Math.sin(a) * d);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#ff3b57';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.66, 0, Math.PI * 2);
+  ctx.fillStyle = '#26172f';
+  ctx.fill();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = r * 0.15;
+  ctx.lineCap = 'round';
+  const s = r * 0.25;
+  ctx.beginPath();
+  ctx.moveTo(-s, -s); ctx.lineTo(s, s);
+  ctx.moveTo(s, -s);  ctx.lineTo(-s, s);
+  ctx.stroke();
+}
+
+function drawBasket() {
+  const { unit, left, basketY } = view;
+  const w = CFG.basketW * unit, h = CFG.basketH * unit;
+  const x = left + state.basketX * unit;
+
+  ctx.save();
+  ctx.translate(x, basketY);
+
+  ctx.beginPath();                          // handle
+  ctx.ellipse(0, 0, w * 0.38, h * 0.65, 0, Math.PI, 0);
+  ctx.strokeStyle = '#8a5424';
+  ctx.lineWidth = unit * 0.014;
+  ctx.stroke();
+
+  ctx.beginPath();                          // body
+  ctx.moveTo(-w * 0.46, 0);
+  ctx.lineTo(w * 0.46, 0);
+  ctx.lineTo(w * 0.33, h);
+  ctx.lineTo(-w * 0.33, h);
+  ctx.closePath();
+  ctx.fillStyle = '#c4843d';
+  ctx.fill();
+
+  ctx.save();                               // weave
+  ctx.clip();
+  ctx.strokeStyle = '#8a5424';
+  ctx.lineWidth = unit * 0.007;
+  ctx.beginPath();
+  for (let i = -4; i <= 4; i++) {
+    ctx.moveTo(i * w * 0.11, 0);
+    ctx.lineTo(i * w * 0.08, h);
+  }
+  for (let j = 1; j < 3; j++) {
+    ctx.moveTo(-w / 2, h * j / 3);
+    ctx.lineTo(w / 2, h * j / 3);
+  }
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.fillStyle = '#e8ad5c';                // rim
+  ctx.fillRect(-w / 2, -h * 0.1, w, h * 0.2);
+  ctx.restore();
+}
+
+function render() {
+  const { w, h, unit, left, basketY } = view;
+  ctx.save();
+  if (state.shake > 0) {
+    const a = state.shake * unit * 0.06;
+    ctx.translate((Math.random() - 0.5) * a, (Math.random() - 0.5) * a);
+  }
+
+  drawCamera();
+
+  // Dim the area outside the play field on wide screens.
+  if (left > 1) {
+    ctx.fillStyle = 'rgba(27,18,48,.45)';
+    ctx.fillRect(0, 0, left, h);
+    ctx.fillRect(left + unit, 0, w - left - unit, h);
+  }
+
+  if (state.mode === 'playing') drawBasket();
+
+  for (const item of state.items) {
+    ctx.save();
+    ctx.translate(left + item.x * unit, item.y * h);
+    ctx.rotate(item.angle);
+    (item.type === 'cookie' ? drawCookie : drawBomb)(item.r * unit);
+    ctx.restore();
+  }
+
+  ctx.textAlign = 'center';
+  ctx.font = `800 ${Math.round(unit * 0.075)}px system-ui, sans-serif`;
+  ctx.lineWidth = unit * 0.014;
+  ctx.strokeStyle = '#1b1230';
+  for (const p of state.pops) {
+    const x = clamp(left + p.x * unit, left + unit * 0.15, left + unit * 0.85);
+    const y = basketY - unit * (0.08 + p.age * 0.2);
+    ctx.globalAlpha = 1 - p.age / 0.7;
+    ctx.fillStyle = p.good ? '#ffe27a' : '#ff6b7f';
+    ctx.strokeText(p.text, x, y);
+    ctx.fillText(p.text, x, y);
+  }
+  ctx.restore();
+}
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  // Clamp dt so a stall or tab switch doesn't teleport items.
+  const dt = clamp((now - lastFrame) / 1000, 0, 0.05);
+  lastFrame = now;
+  try { trackFace(performance.now()); }
+  catch (err) { console.warn('Face tracking frame failed:', err); }
+  update(dt);
+  render();
+}
+
+/* ---------- Helpers + events ---------- */
+function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+ui.startBtn.addEventListener('click', onStart);
+ui.replay.addEventListener('click', () => { audio.unlock(); startRound(); });
+ui.mute.addEventListener('click', () => {
+  audio.muted = !audio.muted;
+  ui.mute.textContent = audio.muted ? '🔇' : '🔊';
+  ui.mute.setAttribute('aria-label', audio.muted ? 'Unmute sound' : 'Mute sound');
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !stream) return;
+  state.sinceFace = Infinity;               // stay paused until a fresh detection
+  video.play().catch(() => {});
+  if (audio.ctx) audio.ctx.resume().catch(() => {});
+});
+
+// Say so up front if this page can never get the camera.
+if (cameraProblem()) showStart(cameraProblem());
+
+// Warm up the model in the background; camera and audio still wait for the tap.
+loadLandmarker().catch(err => console.warn('Preload failed, will retry on Start.', err));
+</script>
+</body>
+</html>
